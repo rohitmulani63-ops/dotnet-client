@@ -1,0 +1,117 @@
+name: ci-check long press (fork only)
+
+on:
+  push:
+    branches:
+      - 'ci-check/long-press-*'
+
+permissions:
+  contents: read
+
+env:
+  BASE: c56299267ef6a5646f917da99e69bcd95315203c
+  HELPER: src/Appium.Net/Appium/AppiumCommandExecutionHelper.cs
+  PROJECT: ./test/integration/Appium.Net.Integration.Tests.csproj
+  FILTER: AppiumLocalServerLaunchingTest|DirectConnectTest|AppiumClientConfigTest|Tests.Common|Tests.Driver|AppsTest
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+
+jobs:
+  unit:
+    name: unit ${{ matrix.os }} ${{ matrix.framework }} ${{ matrix.code }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, framework: net8.0, code: new, expected: ''}
+          - {os: ubuntu-latest, framework: net8.0, code: old, expected: 'PressKeyCodeRequestsShortPress,LongPressKeyCodeRequestsLongPress,LongPressKeyCodeWithMetastateRequestsLongPress'}
+          - {os: windows-latest, framework: net8.0, code: new, expected: ''}
+          - {os: windows-latest, framework: net48, code: new, expected: ''}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - if: matrix.code == 'old'
+        run: git checkout "$BASE" -- "$HELPER"
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      - run: npm install -g appium
+      - name: Build
+        run: |
+          dotnet build Appium.Net.sln --configuration Release > build.txt || { grep -E 'error' build.txt | head -5; exit 1; }
+          echo "warnings in the two files: $(grep -E 'warning' build.txt | grep -cE 'AppiumCommandExecutionHelper|PressKeyCodeTest' || true)"
+      - name: Test
+        run: |
+          dotnet test "$PROJECT" --no-build --configuration Release --framework ${{ matrix.framework }} --filter "$FILTER" --logger "trx;LogFileName=result.trx" --results-directory out > test.txt || true
+          python ci/judge.py out/result.trx 30 "${{ matrix.expected }}"
+
+  emulator:
+    name: Android emulator ${{ matrix.code }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {code: new, expected: ''}
+          - {code: old, expected: 'LongPress,LongPressWithMetastate'}
+    env:
+      EXPECTED: ${{ matrix.expected }}
+      APPIUM_LOG_PATH: ${{ github.workspace }}/appium.log
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - if: matrix.code == 'old'
+        run: git checkout "$BASE" -- "$HELPER"
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Appium
+        run: |
+          npm install -g appium
+          appium driver install uiautomator2 > /dev/null
+      - name: Build
+        run: |
+          echo '{"DEV": "false", "isRemoteAppiumServer": "false", "remoteAppiumServerUri": "http://localhost:4723"}' > test/integration/env.json
+          cp ci/KeyPressProof.cs test/integration/KeyPressProof.cs
+          dotnet build Appium.Net.sln --configuration Release > build.txt || { grep -E 'error' build.txt | head -5; exit 1; }
+      - name: Key presses on the emulator
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 32
+          target: google_apis
+          arch: x86_64
+          profile: Nexus 6
+          ram-size: 4096M
+          heap-size: 1024M
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash ci/emulator.sh
