@@ -217,6 +217,22 @@ namespace Appium.Net.Integration.Tests.Driver
         }
 
         [Test]
+        public void StartRecordingScreen_SendsBugReportOption()
+        {
+            string path = $"/session/{_mockServer.SessionId}/appium/start_recording_screen";
+            _mockServer.OnRequest("POST", path, string.Empty);
+
+            _driver.StartRecordingScreen(
+                AndroidStartScreenRecordingOptions.GetAndroidStartScreenRecordingOptions().EnableBugReport());
+
+            var startReq = _mockServer.Requests.Last(r => r.HttpMethod == "POST" && r.Path == path);
+            using var doc = JsonDocument.Parse(startReq.Body);
+            var options = doc.RootElement.GetProperty("options");
+            Assert.That(options.TryGetProperty("bugReport", out JsonElement bugReport), Is.True);
+            Assert.That(bugReport.GetBoolean(), Is.True);
+        }
+
+        [Test]
         public void SessionProperties_ReadFromNewSessionCapabilitiesWithoutServerRequests()
         {
             int requestCountBefore = _mockServer.Requests.Count;

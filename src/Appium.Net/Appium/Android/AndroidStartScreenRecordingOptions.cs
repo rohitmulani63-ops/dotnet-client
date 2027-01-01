@@ -47,7 +47,7 @@ namespace OpenQA.Selenium.Appium.Android
         /// <returns>self instance for chaining.</returns>
         public AndroidStartScreenRecordingOptions EnableBugReport()
         {
-            Parameters["isBugReportEnabled"] = true;
+            Parameters["bugReport"] = true;
             return this;
         }
 
