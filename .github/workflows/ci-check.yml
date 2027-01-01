@@ -1,0 +1,117 @@
+name: ci-check bug report option (fork only)
+
+on:
+  push:
+    branches:
+      - 'ci-check/bug-report-1'
+
+permissions:
+  contents: read
+
+env:
+  BASE: c56299267ef6a5646f917da99e69bcd95315203c
+  OPTIONS_FILE: src/Appium.Net/Appium/Android/AndroidStartScreenRecordingOptions.cs
+  PROJECT: ./test/integration/Appium.Net.Integration.Tests.csproj
+  FILTER: AppiumLocalServerLaunchingTest|DirectConnectTest|AppiumClientConfigTest|Tests.Common|Tests.Driver|AppsTest
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+
+jobs:
+  unit:
+    name: unit ${{ matrix.os }} ${{ matrix.framework }} ${{ matrix.code }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, framework: net8.0, code: new, expected: ''}
+          - {os: ubuntu-24.04, framework: net8.0, code: old, expected: 'StartRecordingScreen_SendsBugReportOption'}
+          - {os: windows-2025, framework: net8.0, code: new, expected: ''}
+          - {os: windows-2025, framework: net48, code: new, expected: ''}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - if: matrix.code == 'old'
+        run: git checkout "$BASE" -- "$OPTIONS_FILE"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.15.1'
+      - run: npm install -g appium@4.2.0 > /dev/null
+      - name: Build
+        run: |
+          dotnet build Appium.Net.sln --configuration Release > build.txt || { grep -oE 'error [A-Z]+[0-9]+: .*' build.txt | cut -d'[' -f1 | sort -u | head -5; exit 1; }
+          echo "warnings in the two files: $(grep -E 'warning' build.txt | grep -cE 'AndroidStartScreenRecordingOptions|MockServerClientTests' || true)"
+      - name: Test
+        run: |
+          dotnet test "$PROJECT" --no-build --configuration Release --framework ${{ matrix.framework }} --filter "$FILTER" --logger "trx;LogFileName=result.trx" --results-directory out > test.txt || true
+          python ci/judge.py out/result.trx 100 "${{ matrix.expected }}"
+
+  emulator:
+    name: Android emulator ${{ matrix.code }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {code: new, expected: ''}
+          - {code: old, expected: 'WithBugReport'}
+    env:
+      EXPECTED: ${{ matrix.expected }}
+      APPIUM_LOG_PATH: ${{ github.workspace }}/appium.log
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - if: matrix.code == 'old'
+        run: git checkout "$BASE" -- "$OPTIONS_FILE"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.15.1'
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Appium
+        run: |
+          npm install -g appium@4.2.0 > /dev/null
+          appium driver install uiautomator2@10.13.4 > /dev/null
+      - name: Build
+        run: |
+          echo '{"DEV": "false", "isRemoteAppiumServer": "false", "remoteAppiumServerUri": "http://localhost:4723"}' > test/integration/env.json
+          cp ci/BugReportProof.cs test/integration/BugReportProof.cs
+          dotnet build Appium.Net.sln --configuration Release > build.txt || { grep -oE 'error [A-Z]+[0-9]+: .*' build.txt | cut -d'[' -f1 | sort -u | head -5; exit 1; }
+      - name: Recording on the emulator
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 32
+          target: google_apis
+          arch: x86_64
+          profile: Nexus 6
+          ram-size: 4096M
+          heap-size: 1024M
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash ci/emulator.sh
